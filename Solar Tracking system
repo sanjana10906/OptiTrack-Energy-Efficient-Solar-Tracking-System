@@ -1,0 +1,124 @@
+#include <Servo.h>
+
+Servo servo;
+
+int currentSensor = A0;
+int servoPin = 9;
+
+// Servo angle limits
+int eastLimit = 0;
+int morningScanLimit = 45;
+int westLimit = 180;
+
+// Tracking parameters
+int bestAngle = 0;
+float bestCurrent = 0.0;
+float currentThreshold = 0.90;   // 10% drop triggers move
+int stepSize = 3;                // small westward steps
+unsigned long lastCheck = 0;
+unsigned long checkInterval = 300000; // 5 minutes
+
+void setup() {
+  Serial.begin(9600);
+  servo.attach(servoPin);
+  servo.write(eastLimit);
+  delay(1000);
+
+  Serial.println("🌞 Smart Forward-Only Solar Tracker Started...");
+  initialScan(); // morning scan 0–45°
+}
+
+void loop() {
+  // Every 5 minutes, check for current drop
+  if (millis() - lastCheck >= checkInterval) {
+    lastCheck = millis();
+    trackSun();
+  }
+
+  // Nighttime reset — if current almost 0 → return to east
+  float currentNow = readCurrent();
+  if (currentNow < 0.05) {
+    Serial.println("🌙 Night detected — returning to east...");
+    servo.write(eastLimit);
+    delay(600000); // wait 10 minutes before next check
+  }
+}
+
+// ===== INITIAL SCAN (0°–45°) =====
+void initialScan() {
+  Serial.println("Performing morning scan (0°–45°)...");
+  bestCurrent = 0;
+  bestAngle = eastLimit;
+
+  for (int angle = eastLimit; angle <= morningScanLimit; angle += 3) {
+    servo.write(angle);
+    delay(700);
+    float c = readCurrent();
+    Serial.print("Angle: "); Serial.print(angle);
+    Serial.print("  Current: "); Serial.println(c);
+
+    if (c > bestCurrent) {
+      bestCurrent = c;
+      bestAngle = angle;
+    }
+  }
+
+  servo.write(bestAngle);
+  Serial.print("🌅 Best morning angle: ");
+  Serial.print(bestAngle);
+  Serial.print("°  Current: ");
+  Serial.println(bestCurrent);
+}
+
+// ===== TRACK SUN (Only Moves West) =====
+void trackSun() {
+  float currentNow = readCurrent();
+  Serial.print("Current at angle "); Serial.print(bestAngle);
+  Serial.print(": "); Serial.println(currentNow);
+
+  // If current decreased significantly
+  if (currentNow < bestCurrent * currentThreshold) {
+    Serial.println("☀️ Current dropped — moving west...");
+    
+    int newAngle = bestAngle + stepSize;
+    if (newAngle > westLimit) newAngle = westLimit;
+
+    servo.write(newAngle);
+    delay(1000);
+
+    float newCurrent = readCurrent();
+    Serial.print("Angle: "); Serial.print(newAngle);
+    Serial.print("  Current: "); Serial.println(newCurrent);
+
+    if (newCurrent > currentNow) {
+      bestAngle = newAngle;
+      bestCurrent = newCurrent;
+      Serial.println("✅ Better current found — updated position.");
+    } else {
+      // If not improved, still stay at newAngle (forward only)
+      bestAngle = newAngle;
+      bestCurrent = newCurrent;
+      Serial.println("➡️ Continuing west — no need to move back.");
+    }
+  } else {
+    Serial.println("🔆 Current stable — no adjustment needed.");
+  }
+}
+
+// ===== READ CURRENT FUNCTION =====
+float readCurrent() {
+  const int samples = 50;
+  long sum = 0;
+
+  for (int i = 0; i < samples; i++) {
+    sum += analogRead(currentSensor);
+    delay(5);
+  }
+
+  float average = sum / (float)samples;
+  float voltage = (average / 1023.0) * 5.0;
+  float sensitivity = 0.185; // for ACS712 5A
+  float current = (voltage - 2.5) / sensitivity;
+  if (current < 0) current = -current;
+  return current;
+}
